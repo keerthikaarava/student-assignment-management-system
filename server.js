@@ -6,8 +6,10 @@ const { Pool } = require("pg");
 const authRoutes = require("./auth");
 const assignmentRoutes = require("./assignments");
 const attemptRoutes = require("./attempts");
+const cors=require("cors")
 
 const app = express();
+app.use(cors());
 app.use(express.json());
 app.use("/api/assignments", assignmentRoutes);
 app.use("/api/auth", authRoutes);

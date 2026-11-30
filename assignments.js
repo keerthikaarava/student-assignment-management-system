@@ -79,26 +79,146 @@ router.post("/", authenticateToken, async (req, res) => {
   }
 });
 // Get all assignments
+
 router.get("/", authenticateToken, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, title, description,
-              time_limit_minutes, created_at
+      `SELECT
+         assignments.id,
+         assignments.title,
+         assignments.description,
+         assignments.time_limit_minutes,
+         assignments.created_at,
+         CASE
+           WHEN EXISTS (
+             SELECT 1
+             FROM attempts
+             WHERE attempts.assignment_id = assignments.id
+               AND attempts.user_id = $1
+               AND attempts.status = 'submitted'
+           )
+           THEN 'Submitted'
+           ELSE 'Pending'
+         END AS submission_status
        FROM assignments
-       ORDER BY id DESC`
+       ORDER BY assignments.id DESC`,
+      [req.user.id]
     );
-
+     console.log("Assignments data from backend:", result.rows);
     res.json({
       message: "Assignments retrieved successfully",
       assignments: result.rows
+     
     });
   } catch (error) {
     console.error(error.message);
+
     res.status(500).json({
       error: "Failed to retrieve assignments"
     });
   }
 });
+
+// Admin: Update an assignment
+router.put("/:assignmentId", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        error: "Access denied. Admin only."
+      });
+    }
+
+    const assignmentId = Number(req.params.assignmentId);
+    const { title, description, time_limit_minutes } = req.body;
+
+    if (
+      !title ||
+      !description ||
+      !Number.isInteger(Number(time_limit_minutes)) ||
+      Number(time_limit_minutes) <= 0
+    ) {
+      return res.status(400).json({
+        error: "Please provide valid assignment details."
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE assignments
+       SET title = $1,
+           description = $2,
+           time_limit_minutes = $3
+       WHERE id = $4
+       RETURNING *`,
+      [
+        title,
+        description,
+        Number(time_limit_minutes),
+        assignmentId
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: "Assignment not found."
+      });
+    }
+
+    res.status(200).json({
+      message: "Assignment updated successfully",
+      assignment: result.rows[0]
+    });
+  } catch (error) {
+    console.error(error.message);
+
+    res.status(500).json({
+      error: "Failed to update assignment."
+    });
+  }
+});
+
+ // Admin: Delete an assignment
+router.delete("/:assignmentId", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        error: "Access denied. Admin only."
+      });
+    }
+
+    const assignmentId = Number(req.params.assignmentId);
+
+    if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
+      return res.status(400).json({
+        error: "Invalid assignment ID."
+      });
+    }
+
+    const result = await pool.query(
+      `DELETE FROM assignments
+       WHERE id = $1
+       RETURNING *`,
+      [assignmentId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: "Assignment not found."
+      });
+    }
+
+    res.status(200).json({
+      message: "Assignment deleted successfully",
+      assignment: result.rows[0]
+    });
+  } catch (error) {
+    console.error(error.message);
+
+    res.status(500).json({
+      error: "Failed to delete assignment. It may have related student submissions."
+    });
+  }
+});
+
 // Start a timed assignment attempt (student only)
 router.post("/:assignmentId/attempts", authenticateToken, async (req, res) => {
   try {
@@ -131,7 +251,21 @@ router.post("/:assignmentId/attempts", authenticateToken, async (req, res) => {
     }
 
     const assignment = assignmentResult.rows[0];
+    // Check whether this student has already submitted
+const submittedResult = await pool.query(
+  `SELECT id
+   FROM attempts
+   WHERE user_id = $1
+     AND assignment_id = $2
+     AND status = 'submitted'`,
+  [req.user.id, assignmentId]
+);
 
+if (submittedResult.rows.length > 0) {
+  return res.status(409).json({
+    error: "You have already completed this assignment."
+  });
+}
     // Create an attempt and calculate its deadline
     const attemptResult = await pool.query(
       `INSERT INTO attempts
@@ -163,6 +297,131 @@ router.post("/:assignmentId/attempts", authenticateToken, async (req, res) => {
     });
   }
 });
+// Admin: Get dashboard statistics
+router.get("/stats", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        error: "Access denied. Admin only."
+      });
+    }
+
+    const result = await pool.query(`
+      SELECT
+        (SELECT COUNT(*) FROM assignments) AS total_assignments,
+
+        (SELECT COUNT(*)
+         FROM users
+         WHERE role = 'student') AS total_students,
+
+        (SELECT COUNT(*)
+         FROM attempts
+         WHERE status = 'submitted') AS total_submissions,
+
+        (SELECT COALESCE(AVG(score), 0)
+         FROM attempts
+         WHERE status = 'submitted') AS average_score
+    `);
+
+    res.status(200).json({
+      message: "Dashboard statistics fetched successfully",
+      stats: result.rows[0]
+    });
+  } catch (error) {
+    console.error(error.message);
+
+    res.status(500).json({
+      error: "Failed to fetch dashboard statistics"
+    });
+  }
+});
+// Admin: View all student submissions
+router.get("/submissions", authenticateToken, async (req, res) => {
+  try {
+    // Only admins can view submissions
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        error: "Access denied. Admin only."
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         attempts.id AS attempt_id,
+         attempts.assignment_id,
+         assignments.title AS assignment_title,
+         users.name AS student_name,
+         users.email AS student_email,
+         attempts.answer,
+         attempts.answer_link,
+         attempts.score,
+         attempts.checks,
+         attempts.submitted_at,
+         attempts.status
+       FROM attempts
+       JOIN users
+         ON attempts.user_id = users.id
+       JOIN assignments
+         ON attempts.assignment_id = assignments.id
+       WHERE attempts.status = 'submitted'
+       ORDER BY attempts.submitted_at DESC`
+    );
+
+    res.status(200).json({
+      message: "Submissions fetched successfully",
+      submissions: result.rows
+    });
+  } catch (error) {
+    console.error(error.message);
+
+    res.status(500).json({
+      error: "Failed to fetch submissions"
+    });
+  }
+});
+
+router.get("/pending", authenticateToken, async (req, res) => {
+  try {
+    // Only admins can view pending assignments
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        error: "Access denied. Admin only."
+      });
+    }
+
+    const result = await pool.query(
+      `SELECT
+         assignments.id AS assignment_id,
+         assignments.title AS assignment_title,
+         users.id AS student_id,
+         users.name AS student_name,
+         users.email AS student_email
+       FROM assignments
+       CROSS JOIN users
+       WHERE users.role = 'student'
+         AND NOT EXISTS (
+           SELECT 1
+           FROM attempts
+           WHERE attempts.assignment_id = assignments.id
+             AND attempts.user_id = users.id
+             AND attempts.status = 'submitted'
+         )
+       ORDER BY assignments.id, users.name`
+    );
+
+    res.status(200).json({
+      message: "Pending assignments fetched successfully",
+      pending: result.rows
+    });
+  } catch (error) {
+    console.error(error.message);
+
+    res.status(500).json({
+      error: "Failed to fetch pending assignments"
+    });
+  }
+});
+
 router.post(
   "/:assignmentId/attempts/:attemptId/submit",
   authenticateToken,
