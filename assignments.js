@@ -89,10 +89,21 @@ router.get("/", authenticateToken, async (req, res) => {
          assignments.description,
          assignments.time_limit_minutes,
          assignments.created_at,
-         CASE
+
+(
+  SELECT attempts.id
+  FROM attempts
+  WHERE attempts.assignment_id = assignments.id
+    AND attempts.user_id = $1
+    AND attempts.status = 'submitted'
+  ORDER BY attempts.submitted_at DESC
+  LIMIT 1
+) AS attempt_id,
+
+CASE
            WHEN EXISTS (
              SELECT 1
-             FROM attempts
+            FROM attempts
              WHERE attempts.assignment_id = assignments.id
                AND attempts.user_id = $1
                AND attempts.status = 'submitted'

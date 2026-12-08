@@ -40,6 +40,8 @@ const [editTitle, setEditTitle] = useState("");
 const [editDescription, setEditDescription] = useState("");
 const [editTimeLimit, setEditTimeLimit] = useState("");
   const [selectedAssignment, setSelectedAssignment] = useState(null);
+  const [selectedSubmission, setSelectedSubmission] = useState(null);
+const [submissionLoading, setSubmissionLoading] = useState(false);
   const [activeAttempt, setActiveAttempt] = useState(null);
 const [startingAssignment, setStartingAssignment] = useState(false);
 const [answer, setAnswer] = useState("");
@@ -290,6 +292,36 @@ async function deleteAssignment(assignmentId) {
       setStartingAssignment(false);
     }
   }
+  async function viewMySubmission(assignment) {
+  try {
+    setSubmissionLoading(true);
+    setMessage("");
+
+    const response = await fetch(
+      `${API_URL}/attempts/${assignment.attempt_id}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      throw new Error(result.error || "Failed to fetch your submission");
+    }
+
+    setSelectedSubmission({
+      ...result.attempt,
+      assignment_title: assignment.title,
+    });
+  } catch (error) {
+    setMessage(error.message);
+  } finally {
+    setSubmissionLoading(false);
+  }
+}
   useEffect(() => {
     if (token) {
       fetchAssignments(token);
@@ -774,6 +806,65 @@ function backToDashboard() {
       </div>
     );
   }
+  if (selectedSubmission) {
+  return (
+    <div className="dashboard-container">
+      <h2>My Submission</h2>
+
+      <div className="assignment-card">
+        <h3>{selectedSubmission.assignment_title}</h3>
+
+        <p>
+          <strong>My Answer:</strong>
+        </p>
+        <p>{selectedSubmission.answer || "No answer provided"}</p>
+
+        <p>
+          <strong>Answer Link:</strong>
+        </p>
+        {selectedSubmission.answer_link ? (
+          <a
+            href={selectedSubmission.answer_link}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View Submitted Link
+          </a>
+        ) : (
+          <p>No link provided</p>
+        )}
+
+        <p>
+          <strong>Status:</strong> {selectedSubmission.status}
+        </p>
+
+        <p>
+          <strong>Score:</strong>{" "}
+          {selectedSubmission.score ?? "Not evaluated"}
+        </p>
+
+        <p>
+          <strong>Submitted At:</strong>{" "}
+          {selectedSubmission.submitted_at
+            ? new Date(selectedSubmission.submitted_at).toLocaleString()
+            : "Not available"}
+        </p>
+
+        <button
+          type="button"
+          className="logout-button"
+          onClick={() => {
+            setSelectedSubmission(null);
+            setMessage("");
+            fetchAssignments(token);
+          }}
+        >
+          Back to Dashboard
+        </button>
+      </div>
+    </div>
+  );
+}
   if (activeAttempt && selectedAssignment) {
   return (
     <div className="dashboard">
@@ -1008,19 +1099,24 @@ function backToDashboard() {
           </span>
         </div>
 
-        <button
-          className="assignment-button"
-          onClick={() => {
-            if (assignment.submission_status !== "Submitted") {
-              setSelectedAssignment(assignment);
-            }
-          }}
-          disabled={assignment.submission_status === "Submitted"}
-        >
-          {assignment.submission_status === "Submitted"
-            ? "Completed"
-            : "View assignment"}
-        </button>
+       {assignment.submission_status === "Submitted" ? (
+  <button
+    type="button"
+    className="assignment-button"
+    onClick={() => viewMySubmission(assignment)}
+    disabled={submissionLoading}
+  >
+    {submissionLoading ? "Loading..." : "View My Submission"}
+  </button>
+) : (
+  <button
+    type="button"
+    className="assignment-button"
+    onClick={() => setSelectedAssignment(assignment)}
+  >
+    View assignment
+  </button>
+)}
       </article>
     ))
 )}
